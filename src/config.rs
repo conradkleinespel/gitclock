@@ -89,11 +89,10 @@ impl Config {
     }
 
     pub fn get_timezone(&self) -> String {
-        let tz = self.data.timezone.clone().unwrap_or_else(|| {
+        self.data.timezone.clone().unwrap_or_else(|| {
             // This is a simplification, but good enough for now
             "UTC".to_string()
-        });
-        tz
+        })
     }
 
     pub fn set_timezone(&mut self, value: String) -> anyhow::Result<()> {
@@ -159,9 +158,9 @@ mod tests {
     #[test]
     fn get_allow_push_outside_timeslot_returns_boolean() {
         let mut config = Config::create_test_config(ConfigData::default());
-        assert_eq!(config.get_allow_push_outside_timeslot(), false);
+        assert!(!config.get_allow_push_outside_timeslot());
         config.data.allow_push_outside_timeslot = Some(true);
-        assert_eq!(config.get_allow_push_outside_timeslot(), true);
+        assert!(config.get_allow_push_outside_timeslot());
     }
 
     #[test]
@@ -219,7 +218,7 @@ mod tests {
     fn set_allow_push_outside_timeslot_sets_value() {
         let mut config = Config::create_test_config(ConfigData::default());
         let _ = config.set_allow_push_outside_timeslot(true);
-        assert_eq!(config.get_allow_push_outside_timeslot(), true);
+        assert!(config.get_allow_push_outside_timeslot());
     }
 
     #[test]

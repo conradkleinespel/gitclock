@@ -683,10 +683,10 @@ mod tests {
                         && args[3] == "--date"
                     {
                         // Parse timestamp (seconds) from "TIMESTAMP +0000"
-                        if let Some(ts_str) = args[4].split_whitespace().next() {
-                            if let Ok(ts) = ts_str.parse::<i64>() {
-                                return ts >= minimum_expected_rewritten_timestamp;
-                            }
+                        if let Some(ts_str) = args[4].split_whitespace().next()
+                            && let Ok(ts) = ts_str.parse::<i64>()
+                        {
+                            return ts >= minimum_expected_rewritten_timestamp;
                         }
                     }
                     false

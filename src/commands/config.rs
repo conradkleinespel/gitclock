@@ -86,7 +86,7 @@ mod tests {
     #[test]
     fn sets_allow_push_outside_timeslot_when_it_is_in_options() {
         let mut config = Config::create_test_config(ConfigData::default());
-        assert_eq!(config.get_allow_push_outside_timeslot(), false);
+        assert!(!config.get_allow_push_outside_timeslot());
 
         let options = ConfigOptions {
             edit: false,
@@ -94,7 +94,7 @@ mod tests {
             timezone: None,
         };
         run_config_command(&mut config, options);
-        assert_eq!(config.get_allow_push_outside_timeslot(), true);
+        assert!(config.get_allow_push_outside_timeslot());
 
         let options2 = ConfigOptions {
             edit: false,
@@ -102,7 +102,7 @@ mod tests {
             timezone: None,
         };
         run_config_command(&mut config, options2);
-        assert_eq!(config.get_allow_push_outside_timeslot(), false);
+        assert!(!config.get_allow_push_outside_timeslot());
     }
 
     #[test]
@@ -115,6 +115,6 @@ mod tests {
         };
         run_config_command(&mut config, options);
         assert_eq!(config.get_timezone(), "UTC");
-        assert_eq!(config.get_allow_push_outside_timeslot(), false);
+        assert!(!config.get_allow_push_outside_timeslot());
     }
 }
