@@ -53,6 +53,11 @@ gitclock rebase -i <commit-sha>
 # Any options from "git push" will work
 gitclock push
 
+# Temporary overrides of the configured timeslots
+gitclock override set 1h30m --reason "Release deadline" --push
+gitclock override status
+gitclock override clear
+
 # Rewrite history of your existing git repository so that all commits
 # get a date within your schedule and timezone, optionally with a starting point
 # /!\ Do this in a separate branch, just in case you're unhappy with the result

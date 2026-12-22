@@ -1,20 +1,15 @@
+use crate::commands::r#override::is_within_push_override_for_config;
 use crate::config::Config;
-use crate::git::{GitShell, RealGitShell, get_push_object_date_with_shell};
+use crate::git::{GitShell, get_push_object_date_with_shell};
 use chrono::{DateTime, Utc};
-use std::env;
-use std::io::{self, Read};
-
-pub fn run_pre_push_hook_command(now: DateTime<Utc>, config: &Config) -> i32 {
-    let mut stdin_input = String::new();
-    io::stdin().read_to_string(&mut stdin_input).ok();
-    pre_push_hook_with_shell(now, &RealGitShell, config, &stdin_input)
-}
+use rtoolbox::env::Env;
 
 pub fn pre_push_hook_with_shell(
     now: DateTime<Utc>,
     shell: &dyn GitShell,
     config: &Config,
     stdin_input: &str,
+    env: &dyn Env,
 ) -> i32 {
     println!("Running gitclock pre-push-hook...");
 
@@ -24,8 +19,9 @@ pub fn pre_push_hook_with_shell(
         return 1;
     }
 
-    let is_within_timeslot = timeslots.iter().any(|t| t.is_date_within(now));
-    let gitclock_env = env::var("GITCLOCK").unwrap_or_default();
+    let is_within_timeslot = timeslots.iter().any(|t| t.is_date_within(now))
+        || is_within_push_override_for_config(now, config, env);
+    let gitclock_env = env.var("GITCLOCK").unwrap_or_default();
 
     if gitclock_env != "1" && !config.get_allow_push_outside_timeslot() && !is_within_timeslot {
         eprintln!("Error: Cannot push outside timeslot. This could cause CI to trigger.");
@@ -64,26 +60,53 @@ mod tests {
     use super::*;
     use crate::config::{Config, ConfigData, TimeslotConfig};
     use crate::git::{MockGitShell, SpawnResult};
+    use crate::test_support::{set_override, test_config};
     use chrono::Datelike;
-    use serial_test::serial;
+    use rtoolbox::env::MockEnv;
 
-    #[test]
-    #[serial]
-    fn fails_when_no_timeslots_at_all() {
-        let config = Config::create_test_config(ConfigData::default());
-        let shell = MockGitShell::new();
-        let now = Utc::now();
-        assert_eq!(pre_push_hook_with_shell(now, &shell, &config, ""), 1);
+    fn config_outside_timeslot(now: DateTime<Utc>) -> Config {
+        let weekday = now.weekday().number_from_monday();
+        let other_weekday = if weekday == 7 { 1 } else { weekday + 1 };
+        test_config(ConfigData {
+            timeslots: vec![TimeslotConfig {
+                days: format!("{}-{}", other_weekday, other_weekday),
+                start: "0900".to_string(),
+                end: "1700".to_string(),
+            }],
+            timezone: Some("UTC".to_string()),
+            allow_push_outside_timeslot: Some(false),
+            ..ConfigData::default()
+        })
     }
 
     #[test]
-    #[serial]
+    fn pre_push_hook_returns_1_without_timeslots() {
+        let config = test_config(ConfigData::default());
+        let shell = MockGitShell::new();
+        assert_eq!(
+            pre_push_hook_with_shell(Utc::now(), &shell, &config, "", &MockEnv::new()),
+            1
+        );
+    }
+
+    #[test]
+    fn fails_when_no_timeslots_at_all() {
+        let config = test_config(ConfigData::default());
+        let shell = MockGitShell::new();
+        let now = Utc::now();
+        assert_eq!(
+            pre_push_hook_with_shell(now, &shell, &config, "", &MockEnv::new()),
+            1
+        );
+    }
+
+    #[test]
     fn fails_when_no_timeslots_match_now() {
         let now = Utc::now();
         let weekday = now.weekday().number_from_monday();
         let other_weekday = if weekday == 7 { 1 } else { weekday + 1 };
 
-        let config = Config::create_test_config(ConfigData {
+        let config = test_config(ConfigData {
             timeslots: vec![TimeslotConfig {
                 days: format!("{}-{}", other_weekday, other_weekday),
                 start: "0900".to_string(),
@@ -91,20 +114,20 @@ mod tests {
             }],
             timezone: Some("Africa/Nairobi".to_string()),
             allow_push_outside_timeslot: Some(false),
+            ..ConfigData::default()
         });
 
-        unsafe {
-            env::remove_var("GITCLOCK");
-        }
         let shell = MockGitShell::new();
-        assert_eq!(pre_push_hook_with_shell(now, &shell, &config, ""), 1);
+        assert_eq!(
+            pre_push_hook_with_shell(now, &shell, &config, "", &MockEnv::new()),
+            1
+        );
     }
 
     #[test]
-    #[serial]
     fn succeeds_when_no_timeslots_match_but_allowed_to_push_outside() {
         let now = Utc::now();
-        let config = Config::create_test_config(ConfigData {
+        let config = test_config(ConfigData {
             timeslots: vec![TimeslotConfig {
                 days: "6-7".to_string(), // hopefully not now
                 start: "0900".to_string(),
@@ -112,6 +135,7 @@ mod tests {
             }],
             timezone: Some("Europe/Paris".to_string()),
             allow_push_outside_timeslot: Some(true),
+            ..ConfigData::default()
         });
 
         let mut shell = MockGitShell::new();
@@ -130,14 +154,16 @@ mod tests {
             })
         });
 
-        assert_eq!(pre_push_hook_with_shell(now, &shell, &config, &stdin), 0);
+        assert_eq!(
+            pre_push_hook_with_shell(now, &shell, &config, &stdin, &MockEnv::new()),
+            0
+        );
     }
 
     #[test]
-    #[serial]
     fn succeeds_when_no_commits_to_push() {
         let now = Utc::now();
-        let config = Config::create_test_config(ConfigData {
+        let config = test_config(ConfigData {
             timeslots: vec![TimeslotConfig {
                 days: "1-7".to_string(),
                 start: "0000".to_string(),
@@ -145,17 +171,20 @@ mod tests {
             }],
             timezone: Some("Europe/Paris".to_string()),
             allow_push_outside_timeslot: Some(true),
+            ..ConfigData::default()
         });
 
         let shell = MockGitShell::new();
-        assert_eq!(pre_push_hook_with_shell(now, &shell, &config, ""), 0);
+        assert_eq!(
+            pre_push_hook_with_shell(now, &shell, &config, "", &MockEnv::new()),
+            0
+        );
     }
 
     #[test]
-    #[serial]
     fn succeeds_when_commit_date_is_past() {
         let now = Utc::now();
-        let config = Config::create_test_config(ConfigData {
+        let config = test_config(ConfigData {
             timeslots: vec![TimeslotConfig {
                 days: "1-7".to_string(),
                 start: "0000".to_string(),
@@ -163,6 +192,7 @@ mod tests {
             }],
             timezone: Some("Africa/Nairobi".to_string()),
             allow_push_outside_timeslot: Some(false),
+            ..ConfigData::default()
         });
 
         let mut shell = MockGitShell::new();
@@ -181,14 +211,16 @@ mod tests {
             })
         });
 
-        assert_eq!(pre_push_hook_with_shell(now, &shell, &config, &stdin), 0);
+        assert_eq!(
+            pre_push_hook_with_shell(now, &shell, &config, &stdin, &MockEnv::new()),
+            0
+        );
     }
 
     #[test]
-    #[serial]
     fn fails_when_commit_date_is_future() {
         let now = Utc::now();
-        let config = Config::create_test_config(ConfigData {
+        let config = test_config(ConfigData {
             timeslots: vec![TimeslotConfig {
                 days: "1-7".to_string(),
                 start: "0000".to_string(),
@@ -196,6 +228,7 @@ mod tests {
             }],
             timezone: Some("Africa/Nairobi".to_string()),
             allow_push_outside_timeslot: Some(false),
+            ..ConfigData::default()
         });
 
         let mut shell = MockGitShell::new();
@@ -214,17 +247,16 @@ mod tests {
             })
         });
 
-        unsafe {
-            env::remove_var("GITCLOCK");
-        }
-        assert_eq!(pre_push_hook_with_shell(now, &shell, &config, &stdin), 1);
+        assert_eq!(
+            pre_push_hook_with_shell(now, &shell, &config, &stdin, &MockEnv::new()),
+            1
+        );
     }
 
     #[test]
-    #[serial]
     fn fails_when_git_show_fails() {
         let now = Utc::now();
-        let config = Config::create_test_config(ConfigData {
+        let config = test_config(ConfigData {
             timeslots: vec![TimeslotConfig {
                 days: "1-7".to_string(),
                 start: "0000".to_string(),
@@ -232,6 +264,7 @@ mod tests {
             }],
             timezone: Some("Africa/Nairobi".to_string()),
             allow_push_outside_timeslot: Some(false),
+            ..ConfigData::default()
         });
 
         let mut shell = MockGitShell::new();
@@ -250,6 +283,81 @@ mod tests {
             })
         });
 
-        assert_eq!(pre_push_hook_with_shell(now, &shell, &config, &stdin), 1);
+        assert_eq!(
+            pre_push_hook_with_shell(now, &shell, &config, &stdin, &MockEnv::new()),
+            1
+        );
+    }
+
+    #[test]
+    fn fails_outside_timeslot_with_non_push_override() {
+        let now = Utc::now();
+        let config = config_outside_timeslot(now);
+        let env = MockEnv::new();
+        set_override(&config, now, "1h", false, &env);
+
+        let shell = MockGitShell::new();
+        assert_eq!(pre_push_hook_with_shell(now, &shell, &config, "", &env), 1);
+    }
+
+    #[test]
+    fn succeeds_outside_timeslot_with_push_override() {
+        let now = Utc::now();
+        let config = config_outside_timeslot(now);
+        let env = MockEnv::new();
+        set_override(&config, now, "1h", true, &env);
+
+        let shell = MockGitShell::new();
+        assert_eq!(pre_push_hook_with_shell(now, &shell, &config, "", &env), 0);
+    }
+
+    #[test]
+    fn fails_outside_timeslot_with_expired_push_override() {
+        let now = Utc::now();
+        let config = config_outside_timeslot(now);
+        let env = MockEnv::new();
+        set_override(&config, now - chrono::Duration::hours(2), "1h", true, &env);
+
+        let shell = MockGitShell::new();
+        assert_eq!(pre_push_hook_with_shell(now, &shell, &config, "", &env), 1);
+    }
+
+    #[test]
+    fn succeeds_outside_timeslot_with_gitclock_env() {
+        let now = Utc::now();
+        let config = config_outside_timeslot(now);
+        let env = MockEnv::new().with_var("GITCLOCK", "1");
+
+        let shell = MockGitShell::new();
+        assert_eq!(pre_push_hook_with_shell(now, &shell, &config, "", &env), 0);
+    }
+
+    #[test]
+    fn fails_when_commit_date_is_future_even_with_push_override() {
+        let now = Utc::now();
+        let config = config_outside_timeslot(now);
+        let env = MockEnv::new();
+        set_override(&config, now, "1h", true, &env);
+
+        let mut shell = MockGitShell::new();
+        let stdin = format!(
+            "{} {} refs/heads/master {}",
+            "0".repeat(40),
+            "1".repeat(40),
+            "2".repeat(40)
+        );
+        let future_date = (now + chrono::Duration::hours(1)).to_rfc3339();
+        shell.expect_spawn_async().returning(move |_, _, _, _| {
+            Ok(SpawnResult {
+                code: 0,
+                stdout: future_date.clone(),
+                stderr: "".to_string(),
+            })
+        });
+
+        assert_eq!(
+            pre_push_hook_with_shell(now, &shell, &config, &stdin, &env),
+            1
+        );
     }
 }

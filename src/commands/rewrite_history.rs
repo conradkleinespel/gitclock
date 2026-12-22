@@ -1,11 +1,12 @@
 use crate::commands::commit::get_next_commit_date;
 use crate::config::Config;
 use crate::git::{
-    GitShell, LogEntry, RealGitShell, amend_with_new_date_with_shell, cherry_pick_with_shell,
+    GitShell, LogEntry, amend_with_new_date_with_shell, cherry_pick_with_shell,
     get_log_sha_and_dates_with_shell, reset_hard_with_shell,
 };
 use crate::timeslot::Timeslot;
 use chrono::{DateTime, Utc};
+use rtoolbox::env::Env;
 use tracing::debug;
 
 pub fn choose_min_date_for_new_commit(
@@ -43,19 +44,12 @@ fn amend_commit(
     new_commit_date
 }
 
-pub fn run_rewrite_history_command(
-    now: DateTime<Utc>,
-    from_commit: Option<&str>,
-    config: &Config,
-) -> i32 {
-    rewrite_history_with_shell(now, &RealGitShell, from_commit, config)
-}
-
 pub fn rewrite_history_with_shell(
     now: DateTime<Utc>,
     shell: &dyn GitShell,
     from_commit: Option<&str>,
     config: &Config,
+    _env: &dyn Env,
 ) -> i32 {
     let timeslots = config.get_timeslots();
     debug!(?timeslots, "Rewriting history with timeslots");
@@ -144,9 +138,11 @@ pub fn rewrite_history_with_shell(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{Config, ConfigData, TimeslotConfig};
+    use crate::config::{ConfigData, TimeslotConfig};
     use crate::git::{MockGitShell, SpawnResult};
+    use crate::test_support::test_config;
     use chrono::TimeZone;
+    use rtoolbox::env::MockEnv;
 
     #[test]
     fn test_choose_min_date_for_new_commit() {
@@ -164,9 +160,13 @@ mod tests {
 
     #[test]
     fn test_rewrite_history_returns_1_if_no_timeslots() {
-        let config = Config::create_test_config(ConfigData::default());
+        let config = test_config(ConfigData::default());
+        let shell = MockGitShell::new();
         let now = Utc::now();
-        assert_eq!(run_rewrite_history_command(now, None, &config), 1);
+        assert_eq!(
+            rewrite_history_with_shell(now, &shell, None, &config, &MockEnv::new()),
+            1
+        );
     }
 
     #[test]
@@ -269,7 +269,7 @@ mod tests {
                 })
             });
 
-        let config = Config::create_test_config(ConfigData {
+        let config = test_config(ConfigData {
             timeslots: vec![TimeslotConfig {
                 days: "1-7".to_string(),
                 start: "0000".to_string(),
@@ -279,7 +279,10 @@ mod tests {
             ..ConfigData::default()
         });
 
-        assert_eq!(rewrite_history_with_shell(now, &shell, None, &config), 0);
+        assert_eq!(
+            rewrite_history_with_shell(now, &shell, None, &config, &MockEnv::new()),
+            0
+        );
     }
 
     #[test]
@@ -385,7 +388,7 @@ mod tests {
                 })
             });
 
-        let config = Config::create_test_config(ConfigData {
+        let config = test_config(ConfigData {
             timeslots: vec![TimeslotConfig {
                 days: "1-7".to_string(),
                 start: "0000".to_string(),
@@ -396,7 +399,13 @@ mod tests {
         });
 
         assert_eq!(
-            rewrite_history_with_shell(now, &shell, Some(&"b".repeat(40)), &config),
+            rewrite_history_with_shell(
+                now,
+                &shell,
+                Some(&"b".repeat(40)),
+                &config,
+                &MockEnv::new()
+            ),
             0
         );
     }
@@ -467,7 +476,7 @@ mod tests {
                 })
             });
 
-        let config = Config::create_test_config(ConfigData {
+        let config = test_config(ConfigData {
             timeslots: vec![TimeslotConfig {
                 days: "1-7".to_string(),
                 start: "0000".to_string(),
@@ -479,7 +488,7 @@ mod tests {
 
         // Call using short prefix (7 chars)
         assert_eq!(
-            rewrite_history_with_shell(now, &shell, Some(&"b".repeat(7)), &config),
+            rewrite_history_with_shell(now, &shell, Some(&"b".repeat(7)), &config, &MockEnv::new()),
             0
         );
     }
@@ -550,7 +559,7 @@ mod tests {
                 })
             });
 
-        let config = Config::create_test_config(ConfigData {
+        let config = test_config(ConfigData {
             timeslots: vec![TimeslotConfig {
                 days: "1-7".to_string(),
                 start: "0000".to_string(),
@@ -562,7 +571,13 @@ mod tests {
 
         // Target HEAD commit (b)
         assert_eq!(
-            rewrite_history_with_shell(now, &shell, Some(&"b".repeat(40)), &config),
+            rewrite_history_with_shell(
+                now,
+                &shell,
+                Some(&"b".repeat(40)),
+                &config,
+                &MockEnv::new()
+            ),
             0
         );
     }
@@ -597,7 +612,7 @@ mod tests {
                 })
             });
 
-        let config = Config::create_test_config(ConfigData {
+        let config = test_config(ConfigData {
             timeslots: vec![TimeslotConfig {
                 days: "1-7".to_string(),
                 start: "0000".to_string(),
@@ -609,7 +624,7 @@ mod tests {
 
         // Unknown commit should return 1 and not execute reset or cherry-pick
         assert_eq!(
-            rewrite_history_with_shell(now, &shell, Some("deadbeef"), &config),
+            rewrite_history_with_shell(now, &shell, Some("deadbeef"), &config, &MockEnv::new()),
             1
         );
     }
@@ -702,7 +717,7 @@ mod tests {
                 })
             });
 
-        let config = Config::create_test_config(ConfigData {
+        let config = test_config(ConfigData {
             timeslots: vec![TimeslotConfig {
                 days: "1-7".to_string(),
                 start: "0000".to_string(),
@@ -713,7 +728,13 @@ mod tests {
         });
 
         assert_eq!(
-            rewrite_history_with_shell(now, &shell, Some(&"b".repeat(40)), &config),
+            rewrite_history_with_shell(
+                now,
+                &shell,
+                Some(&"b".repeat(40)),
+                &config,
+                &MockEnv::new()
+            ),
             0
         );
     }

@@ -1,21 +1,20 @@
+use crate::commands::r#override::is_within_override_for_config;
 use crate::config::Config;
-use crate::git::{GitShell, RealGitShell, get_last_commit_date_with_shell, git_commit_with_shell};
+use crate::git::{GitShell, get_last_commit_date_with_shell, git_commit_with_shell};
 use crate::timeslot::Timeslot;
 use chrono::{DateTime, Timelike, Utc};
-use rand::Rng;
+use rand::RngExt;
+use rtoolbox::env::Env;
 
 const MIN_TIME_BETWEEN_COMMITS_MINUTES: i64 = 1;
 const MAX_TIME_BETWEEN_COMMITS_MINUTES: i64 = 15;
-
-pub fn run_commit_command(now: DateTime<Utc>, args: &[String], config: &Config) -> i32 {
-    commit_with_shell(now, &RealGitShell, args, config)
-}
 
 pub fn commit_with_shell(
     now: DateTime<Utc>,
     shell: &dyn GitShell,
     args: &[String],
     config: &Config,
+    env: &dyn Env,
 ) -> i32 {
     let timeslots = config.get_timeslots();
     if timeslots.is_empty() {
@@ -36,7 +35,11 @@ pub fn commit_with_shell(
         now
     };
 
-    let next_commit_date = get_next_commit_date(now, min_date_for_next_commit, &timeslots);
+    let next_commit_date = if is_within_override_for_config(now, config, env) {
+        min_date_for_next_commit
+    } else {
+        get_next_commit_date(now, min_date_for_next_commit, &timeslots)
+    };
 
     git_commit_with_shell(shell, next_commit_date, &config.get_timezone(), args)
 }
@@ -67,11 +70,11 @@ pub fn get_next_commit_date(
         return now;
     }
 
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
     let minutes_to_add =
-        rng.gen_range(MIN_TIME_BETWEEN_COMMITS_MINUTES..=MAX_TIME_BETWEEN_COMMITS_MINUTES);
+        rng.random_range(MIN_TIME_BETWEEN_COMMITS_MINUTES..=MAX_TIME_BETWEEN_COMMITS_MINUTES);
     let seconds_to_add = if next_commit_date.second() < 60 {
-        rng.gen_range(0..=(60 - next_commit_date.second() - 1))
+        rng.random_range(0..=(60 - next_commit_date.second() - 1))
     } else {
         0
     };
@@ -84,10 +87,12 @@ pub fn get_next_commit_date(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{Config, ConfigData, TimeslotConfig};
-    use crate::git::MockGitShell;
+    use crate::config::{ConfigData, TimeslotConfig};
+    use crate::git::{MockGitShell, format_date_to_git_date};
     use crate::spawn_async::SpawnResult;
+    use crate::test_support::{set_override, test_config};
     use chrono::TimeZone;
+    use rtoolbox::env::MockEnv;
 
     #[test]
     fn get_next_commit_date_returns_time_within_timeslots() {
@@ -154,7 +159,7 @@ mod tests {
                 })
             });
 
-        let config = Config::create_test_config(ConfigData {
+        let config = test_config(ConfigData {
             timeslots: vec![TimeslotConfig {
                 days: "1-7".to_string(),
                 start: "0000".to_string(),
@@ -169,6 +174,7 @@ mod tests {
             &shell,
             &["-m".to_string(), "message".to_string()],
             &config,
+            &MockEnv::new(),
         );
         assert_eq!(result, 0);
     }
@@ -176,9 +182,9 @@ mod tests {
     #[test]
     fn commit_returns_1_when_no_timeslots() {
         let shell = MockGitShell::new();
-        let config = Config::create_test_config(ConfigData::default());
+        let config = test_config(ConfigData::default());
         let now = Utc::now();
-        let result = commit_with_shell(now, &shell, &[], &config);
+        let result = commit_with_shell(now, &shell, &[], &config, &MockEnv::new());
         assert_eq!(result, 1);
     }
 
@@ -221,7 +227,7 @@ mod tests {
                 })
             });
 
-        let config = Config::create_test_config(ConfigData {
+        let config = test_config(ConfigData {
             timeslots: vec![TimeslotConfig {
                 days: "1-7".to_string(),
                 start: "0000".to_string(),
@@ -231,7 +237,149 @@ mod tests {
             ..ConfigData::default()
         });
 
-        let result = commit_with_shell(now, &shell, &[], &config);
+        let result = commit_with_shell(now, &shell, &[], &config, &MockEnv::new());
         assert_eq!(result, 1);
+    }
+
+    #[test]
+    fn commit_uses_now_when_override_active() {
+        let now = Utc.with_ymd_and_hms(2024, 4, 17, 10, 0, 0).unwrap();
+        let config = test_config(ConfigData {
+            timeslots: vec![TimeslotConfig {
+                days: "4-4".to_string(),
+                start: "0900".to_string(),
+                end: "1700".to_string(),
+            }],
+            timezone: Some("UTC".to_string()),
+            ..ConfigData::default()
+        });
+        let env = MockEnv::new();
+        set_override(&config, now, "1h", false, &env);
+
+        let mut shell = MockGitShell::new();
+        shell
+            .expect_spawn_async()
+            .with(
+                mockall::predicate::eq("git"),
+                mockall::predicate::eq(vec![
+                    "log".to_string(),
+                    "-1".to_string(),
+                    "--format=%cI".to_string(),
+                ]),
+                mockall::predicate::eq(false),
+                mockall::predicate::always(),
+            )
+            .returning(|_, _, _, _| {
+                Ok(SpawnResult {
+                    code: 0,
+                    stdout: "2024-04-16T10:00:00Z".to_string(),
+                    stderr: "".to_string(),
+                })
+            });
+
+        let expected_date = format_date_to_git_date(now, "UTC");
+        let expected_args = vec![
+            "commit".to_string(),
+            "--date".to_string(),
+            expected_date,
+            "-m".to_string(),
+            "message".to_string(),
+        ];
+        shell
+            .expect_spawn_async()
+            .with(
+                mockall::predicate::eq("git"),
+                mockall::predicate::eq(expected_args),
+                mockall::predicate::eq(true),
+                mockall::predicate::always(),
+            )
+            .returning(|_, _, _, _| {
+                Ok(SpawnResult {
+                    code: 0,
+                    stdout: "".to_string(),
+                    stderr: "".to_string(),
+                })
+            });
+
+        let result = commit_with_shell(
+            now,
+            &shell,
+            &["-m".to_string(), "message".to_string()],
+            &config,
+            &env,
+        );
+        assert_eq!(result, 0);
+    }
+
+    #[test]
+    fn commit_preserves_future_last_commit_date_with_active_override() {
+        let now = Utc.with_ymd_and_hms(2024, 4, 17, 10, 0, 0).unwrap();
+        let future_commit = Utc.with_ymd_and_hms(2024, 4, 19, 10, 0, 0).unwrap();
+        let config = test_config(ConfigData {
+            timeslots: vec![TimeslotConfig {
+                days: "4-4".to_string(),
+                start: "0900".to_string(),
+                end: "1700".to_string(),
+            }],
+            timezone: Some("UTC".to_string()),
+            ..ConfigData::default()
+        });
+        let env = MockEnv::new();
+        set_override(&config, now, "1h", false, &env);
+
+        let mut shell = MockGitShell::new();
+        let future_output = future_commit.to_rfc3339();
+        shell
+            .expect_spawn_async()
+            .with(
+                mockall::predicate::eq("git"),
+                mockall::predicate::eq(vec![
+                    "log".to_string(),
+                    "-1".to_string(),
+                    "--format=%cI".to_string(),
+                ]),
+                mockall::predicate::eq(false),
+                mockall::predicate::always(),
+            )
+            .returning(move |_, _, _, _| {
+                Ok(SpawnResult {
+                    code: 0,
+                    stdout: future_output.clone(),
+                    stderr: "".to_string(),
+                })
+            });
+
+        let expected_date = format_date_to_git_date(future_commit, "UTC");
+        let expected_args = vec![
+            "commit".to_string(),
+            "--date".to_string(),
+            expected_date,
+            "-m".to_string(),
+            "message".to_string(),
+        ];
+        shell
+            .expect_spawn_async()
+            .with(
+                mockall::predicate::eq("git"),
+                mockall::predicate::eq(expected_args),
+                mockall::predicate::eq(true),
+                mockall::predicate::always(),
+            )
+            .returning(|_, _, _, _| {
+                Ok(SpawnResult {
+                    code: 0,
+                    stdout: "".to_string(),
+                    stderr: "".to_string(),
+                })
+            });
+
+        let result = commit_with_shell(
+            now,
+            &shell,
+            &["-m".to_string(), "message".to_string()],
+            &config,
+            &env,
+        );
+        assert_eq!(result, 0);
     }
 }

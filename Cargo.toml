@@ -8,14 +8,18 @@ license = "Apache-2.0"
 chrono = { version = "0.4", features = ["serde"] }
 chrono-tz = "0.9"
 serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
 confy = "0.6"
 clap = { version = "4.0", features = ["derive"] }
 anyhow = "1.0"
+thiserror = "1.0"
 regex = "1.10"
-rand = "0.8"
+rand = "0.10"
+humantime = "2"
+rtoolbox = "0.0"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [dev-dependencies]
 mockall = "0.11"
-serial_test = "2.0"
+tempfile = "3"

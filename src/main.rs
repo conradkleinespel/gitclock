@@ -1,11 +1,14 @@
 mod config;
 mod git;
 mod spawn_async;
+#[cfg(test)]
+mod test_support;
 mod timeslot;
 mod commands {
     pub mod commit;
     pub mod config;
     pub mod info;
+    pub mod r#override;
     pub mod pre_commit_hook;
     pub mod pre_push_hook;
     pub mod pre_rebase_hook;
@@ -17,10 +20,13 @@ mod commands {
 
 use crate::commands::config::ConfigOptions;
 use crate::commands::timeslot::TimeslotOptions;
-use crate::config::Config;
+use crate::config::{Config, ConfigFile};
+use crate::git::RealGitShell;
 use chrono::Utc;
 use clap::{Parser, Subcommand};
-use tracing_subscriber::{fmt, prelude::*, EnvFilter};
+use rtoolbox::env::RealEnv;
+use std::io::Read;
+use tracing_subscriber::{EnvFilter, fmt, prelude::*};
 
 #[derive(Parser)]
 #[command(name = "gitclock")]
@@ -91,6 +97,11 @@ enum Commands {
         #[arg(value_name = "COMMIT")]
         commit: Option<String>,
     },
+    /// Temporarily override timeslot restrictions
+    Override {
+        #[command(subcommand)]
+        action: commands::r#override::OverrideCommands,
+    },
     /// Prevents mistakenly committing outside timeslots
     PreCommitHook,
     /// Prevents mistakenly pushing outside timeslots
@@ -113,7 +124,10 @@ fn main() {
         .with(env_filter)
         .init();
 
-    let mut config = match Config::create_from_conf() {
+    let mut config = match ConfigFile::from_confy("gitclock")
+        .map_err(anyhow::Error::from)
+        .and_then(Config::create_from_conf)
+    {
         Ok(c) => c,
         Err(e) => {
             eprintln!("Error loading config: {}", e);
@@ -125,14 +139,13 @@ fn main() {
         eprintln!("Configuration error: {}", e);
         println!();
         println!("To fix your configuration, edit:");
-        match config.get_file_path() {
-            Ok(path) => println!("  {}", path.display()),
-            Err(_) => println!("  (Could not determine config path)"),
-        }
+        println!("  {}", config.get_file_path().display());
         std::process::exit(2);
     }
 
     let now = Utc::now();
+    let env = RealEnv;
+    let shell = RealGitShell;
     let exit_code = match cli.command {
         Commands::Info => commands::info::run_info_command(&config),
         Commands::Config {
@@ -146,6 +159,7 @@ fn main() {
                 allow_push_outside_timeslot,
                 timezone,
             },
+            &env,
         ),
         Commands::Timeslot {
             add,
@@ -163,18 +177,43 @@ fn main() {
             },
             &mut config,
         ),
-        Commands::Commit { args } => commands::commit::run_commit_command(now, &args, &config),
-        Commands::Push { args } => commands::push::run_push_command(now, &args, &config),
-        Commands::Rebase { args } => commands::rebase::run_rebase_command(now, &args, &config),
+        Commands::Commit { args } => {
+            commands::commit::commit_with_shell(now, &shell, &args, &config, &env)
+        }
+        Commands::Push { args } => {
+            commands::push::push_with_shell(now, &shell, &args, &config, &env)
+        }
+        Commands::Rebase { args } => {
+            commands::rebase::rebase_with_shell(&shell, &args, &config, &env)
+        }
         Commands::RewriteHistory { commit } => {
-            commands::rewrite_history::run_rewrite_history_command(now, commit.as_deref(), &config)
+            commands::rewrite_history::rewrite_history_with_shell(
+                now,
+                &shell,
+                commit.as_deref(),
+                &config,
+                &env,
+            )
+        }
+        Commands::Override { action } => {
+            commands::r#override::run_cli_override(now, action, &config, &env)
         }
         Commands::PreCommitHook => {
-            commands::pre_commit_hook::run_pre_commit_hook_command(now, &config)
+            commands::pre_commit_hook::pre_commit_hook_with_shell(now, &shell, &config, &env)
         }
-        Commands::PrePushHook => commands::pre_push_hook::run_pre_push_hook_command(now, &config),
+        Commands::PrePushHook => {
+            let mut stdin_input = String::new();
+            std::io::stdin().read_to_string(&mut stdin_input).ok();
+            commands::pre_push_hook::pre_push_hook_with_shell(
+                now,
+                &shell,
+                &config,
+                &stdin_input,
+                &env,
+            )
+        }
         Commands::PreRebaseHook => {
-            commands::pre_rebase_hook::run_pre_rebase_hook_command(now, &config)
+            commands::pre_rebase_hook::run_pre_rebase_hook_command(now, &config, &env)
         }
     };
 

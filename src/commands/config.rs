@@ -1,4 +1,5 @@
 use crate::config::Config;
+use rtoolbox::env::Env;
 
 pub struct ConfigOptions {
     pub edit: bool,
@@ -6,17 +7,11 @@ pub struct ConfigOptions {
     pub timezone: Option<String>,
 }
 
-pub fn run_config_command(config: &mut Config, options: ConfigOptions) -> i32 {
+pub fn run_config_command(config: &mut Config, options: ConfigOptions, env: &dyn Env) -> i32 {
     if options.edit {
-        let path = match config.get_file_path() {
-            Ok(p) => p,
-            Err(e) => {
-                eprintln!("Error getting config path: {}", e);
-                return 1;
-            }
-        };
+        let path = config.get_file_path();
 
-        let editor = std::env::var("EDITOR").unwrap_or_else(|_| {
+        let editor = env.var("EDITOR").unwrap_or_else(|_| {
             if cfg!(windows) {
                 "notepad".to_string()
             } else {
@@ -56,10 +51,7 @@ pub fn run_config_command(config: &mut Config, options: ConfigOptions) -> i32 {
     println!("Done.");
     println!();
     println!("To view your configuration, open:");
-    match config.get_file_path() {
-        Ok(path) => println!("  {}", path.display()),
-        Err(e) => eprintln!("  Error getting config path: {}", e),
-    }
+    println!("  {}", config.get_file_path().display());
 
     0
 }
@@ -67,11 +59,13 @@ pub fn run_config_command(config: &mut Config, options: ConfigOptions) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{Config, ConfigData};
+    use crate::config::ConfigData;
+    use crate::test_support::test_config;
+    use rtoolbox::env::MockEnv;
 
     #[test]
     fn sets_timezone_when_it_is_in_options() {
-        let mut config = Config::create_test_config(ConfigData::default());
+        let mut config = test_config(ConfigData::default());
         assert_eq!(config.get_timezone(), "UTC");
 
         let options = ConfigOptions {
@@ -79,13 +73,13 @@ mod tests {
             allow_push_outside_timeslot: None,
             timezone: Some("Europe/Paris".to_string()),
         };
-        run_config_command(&mut config, options);
+        run_config_command(&mut config, options, &MockEnv::new());
         assert_eq!(config.get_timezone(), "Europe/Paris");
     }
 
     #[test]
     fn sets_allow_push_outside_timeslot_when_it_is_in_options() {
-        let mut config = Config::create_test_config(ConfigData::default());
+        let mut config = test_config(ConfigData::default());
         assert!(!config.get_allow_push_outside_timeslot());
 
         let options = ConfigOptions {
@@ -93,7 +87,7 @@ mod tests {
             allow_push_outside_timeslot: Some(true),
             timezone: None,
         };
-        run_config_command(&mut config, options);
+        run_config_command(&mut config, options, &MockEnv::new());
         assert!(config.get_allow_push_outside_timeslot());
 
         let options2 = ConfigOptions {
@@ -101,19 +95,44 @@ mod tests {
             allow_push_outside_timeslot: Some(false),
             timezone: None,
         };
-        run_config_command(&mut config, options2);
+        run_config_command(&mut config, options2, &MockEnv::new());
         assert!(!config.get_allow_push_outside_timeslot());
     }
 
     #[test]
     fn does_not_set_anything_when_options_are_empty() {
-        let mut config = Config::create_test_config(ConfigData::default());
+        let mut config = test_config(ConfigData::default());
         let options = ConfigOptions {
             edit: false,
             allow_push_outside_timeslot: None,
             timezone: None,
         };
-        run_config_command(&mut config, options);
+        run_config_command(&mut config, options, &MockEnv::new());
+        assert_eq!(config.get_timezone(), "UTC");
+        assert!(!config.get_allow_push_outside_timeslot());
+    }
+
+    #[test]
+    fn edit_returns_error_when_editor_cannot_start() {
+        let mut config = test_config(ConfigData::default());
+        let options = ConfigOptions {
+            edit: true,
+            allow_push_outside_timeslot: None,
+            timezone: None,
+        };
+        let env = MockEnv::new().with_var("EDITOR", "definitely-not-a-real-editor-binary");
+        assert_eq!(run_config_command(&mut config, options, &env), 1);
+    }
+
+    #[test]
+    fn run_config_command_returns_0_when_options_are_empty() {
+        let mut config = test_config(ConfigData::default());
+        let options = ConfigOptions {
+            edit: false,
+            allow_push_outside_timeslot: None,
+            timezone: None,
+        };
+        assert_eq!(run_config_command(&mut config, options, &MockEnv::new()), 0);
         assert_eq!(config.get_timezone(), "UTC");
         assert!(!config.get_allow_push_outside_timeslot());
     }

@@ -1,12 +1,13 @@
 use crate::config::Config;
-use crate::git::{GitShell, RealGitShell, git_rebase_with_shell};
-use chrono::{DateTime, Utc};
+use crate::git::{GitShell, git_rebase_with_shell};
+use rtoolbox::env::Env;
 
-pub fn run_rebase_command(_now: DateTime<Utc>, args: &[String], config: &Config) -> i32 {
-    rebase_with_shell(&RealGitShell, args, config)
-}
-
-pub fn rebase_with_shell(shell: &dyn GitShell, args: &[String], config: &Config) -> i32 {
+pub fn rebase_with_shell(
+    shell: &dyn GitShell,
+    args: &[String],
+    config: &Config,
+    _env: &dyn Env,
+) -> i32 {
     let timeslots = config.get_timeslots();
     if timeslots.is_empty() {
         println!("No timeslots found. Please add timeslots.");
@@ -22,15 +23,17 @@ pub fn rebase_with_shell(shell: &dyn GitShell, args: &[String], config: &Config)
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{Config, ConfigData, TimeslotConfig};
+    use crate::config::{ConfigData, TimeslotConfig};
     use crate::git::MockGitShell;
     use crate::spawn_async::SpawnResult;
+    use crate::test_support::test_config;
+    use rtoolbox::env::MockEnv;
 
     #[test]
     fn returns_error_with_empty_timeslots_config() {
-        let config = Config::create_test_config(ConfigData::default());
+        let config = test_config(ConfigData::default());
         let shell = MockGitShell::new();
-        assert_eq!(rebase_with_shell(&shell, &[], &config), 1);
+        assert_eq!(rebase_with_shell(&shell, &[], &config, &MockEnv::new()), 1);
     }
 
     #[test]
@@ -57,7 +60,7 @@ mod tests {
                 })
             });
 
-        let config = Config::create_test_config(ConfigData {
+        let config = test_config(ConfigData {
             timeslots: vec![TimeslotConfig {
                 days: "1-7".to_string(),
                 start: "0000".to_string(),
@@ -71,7 +74,8 @@ mod tests {
             rebase_with_shell(
                 &shell,
                 &["--some".to_string(), "option".to_string()],
-                &config
+                &config,
+                &MockEnv::new()
             ),
             0
         );

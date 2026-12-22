@@ -41,10 +41,7 @@ fn timeslot_add(days: String, start: String, end: String, config: &mut Config) -
     println!("Timeslot added.");
     println!();
     println!("To remove a timeslot, edit:");
-    match config.get_file_path() {
-        Ok(path) => println!("  {}", path.display()),
-        Err(e) => eprintln!("  Error getting config path: {}", e),
-    }
+    println!("  {}", config.get_file_path().display());
     0
 }
 
@@ -65,11 +62,12 @@ fn timeslot_list(config: &Config) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{Config, ConfigData, TimeslotConfig};
+    use crate::config::{ConfigData, TimeslotConfig};
+    use crate::test_support::test_config;
 
     #[test]
     fn timeslot_add_list_incompatible() {
-        let mut config = Config::create_test_config(ConfigData::default());
+        let mut config = test_config(ConfigData::default());
         let options = TimeslotOptions {
             add: true,
             list: true,
@@ -82,7 +80,7 @@ mod tests {
 
     #[test]
     fn timeslot_add_missing_args() {
-        let mut config = Config::create_test_config(ConfigData::default());
+        let mut config = test_config(ConfigData::default());
         let options = TimeslotOptions {
             add: true,
             list: false,
@@ -95,7 +93,7 @@ mod tests {
 
     #[test]
     fn timeslot_add_success() {
-        let mut config = Config::create_test_config(ConfigData::default());
+        let mut config = test_config(ConfigData::default());
         let options = TimeslotOptions {
             add: true,
             list: false,
@@ -103,14 +101,14 @@ mod tests {
             start: Some("0900".to_string()),
             end: Some("1700".to_string()),
         };
-        // It might fail on save() if confy has no home dir in CI, but add_timeslot should still work in-memory
-        let _ = run_timeslot_command(options, &mut config);
+        let exit_code = run_timeslot_command(options, &mut config);
+        assert_eq!(exit_code, 0);
         assert_eq!(config.data.timeslots.len(), 1);
     }
 
     #[test]
     fn timeslot_list_works() {
-        let mut config = Config::create_test_config(ConfigData {
+        let mut config = test_config(ConfigData {
             timeslots: vec![TimeslotConfig {
                 days: "1-5".to_string(),
                 start: "0900".to_string(),
@@ -130,7 +128,7 @@ mod tests {
 
     #[test]
     fn timeslot_list_no_timeslots() {
-        let mut config = Config::create_test_config(ConfigData::default());
+        let mut config = test_config(ConfigData::default());
         let options = TimeslotOptions {
             add: false,
             list: true,
@@ -143,7 +141,7 @@ mod tests {
 
     #[test]
     fn timeslot_need_one_of_add_or_list() {
-        let mut config = Config::create_test_config(ConfigData::default());
+        let mut config = test_config(ConfigData::default());
         let options = TimeslotOptions {
             add: false,
             list: false,
