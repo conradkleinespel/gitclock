@@ -53,8 +53,9 @@ gitclock rebase -i <commit-sha>
 # Any options from "git push" will work
 gitclock push
 
-# Temporary overrides of the configured timeslots
+# Temporarily override the configured timeslots
 gitclock override set 1h30m --reason "Release deadline" --push
+gitclock override set 1h30m --reason "Local only" --no-push
 gitclock override status
 gitclock override clear
 

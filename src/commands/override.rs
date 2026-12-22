@@ -1,7 +1,12 @@
+mod confirm;
+
 use crate::config::Config;
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
 use clap::Subcommand;
+#[cfg(test)]
+use confirm::parse_confirmation_answer;
+pub use confirm::{Confirmation, StdinConfirmation};
 use rtoolbox::env::Env;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, OpenOptions};
@@ -10,6 +15,7 @@ use std::path::{Path, PathBuf};
 use tracing::debug;
 
 const CLEAR_REASON: &str = "cleared via gitclock override clear";
+const REPLACE_CLEAR_REASON: &str = "cleared because a new override is being applied";
 
 #[derive(Subcommand)]
 pub enum OverrideCommands {
@@ -20,9 +26,21 @@ pub enum OverrideCommands {
         /// Reason for the override
         #[arg(long)]
         reason: String,
-        /// Allow pushes while the override is active
-        #[arg(long)]
+        /// Allow pushes while the override is active. Pass exactly one of --push or --no-push.
+        #[arg(
+            long,
+            action = clap::ArgAction::SetTrue,
+            required_unless_present = "no_push",
+            conflicts_with = "no_push"
+        )]
         push: bool,
+        /// Disallow pushes while the override is active. Pass exactly one of --push or --no-push.
+        #[arg(
+            long = "no-push",
+            action = clap::ArgAction::SetTrue,
+            required_unless_present = "push"
+        )]
+        no_push: bool,
     },
     /// Show the active override
     Status,
@@ -36,10 +54,11 @@ fn to_override_action(action: OverrideCommands) -> OverrideAction {
             duration,
             reason,
             push,
+            no_push,
         } => OverrideAction::Set {
             duration,
             reason,
-            push,
+            push: push && !no_push,
         },
         OverrideCommands::Status => OverrideAction::Status,
         OverrideCommands::Clear => OverrideAction::Clear,
@@ -94,11 +113,22 @@ pub fn run_override_command(
     config: &Config,
     env: &dyn Env,
 ) -> i32 {
+    run_override_command_with_confirmation(now, action, config, env, &StdinConfirmation)
+}
+
+pub fn run_override_command_with_confirmation(
+    now: DateTime<Utc>,
+    action: OverrideAction,
+    config: &Config,
+    env: &dyn Env,
+    confirmation: &dyn Confirmation,
+) -> i32 {
     run_override_action(
         now,
         action,
         config.get_overrides_file(env),
         &config.get_timezone(),
+        confirmation,
     )
 }
 
@@ -107,6 +137,7 @@ fn run_override_action(
     action: OverrideAction,
     path: anyhow::Result<PathBuf>,
     timezone: &str,
+    confirmation: &dyn Confirmation,
 ) -> i32 {
     let path = match path {
         Ok(path) => path,
@@ -121,7 +152,7 @@ fn run_override_action(
             duration,
             reason,
             push,
-        } => override_set(now, &duration, &reason, push, &path, timezone),
+        } => override_set(now, &duration, &reason, push, &path, timezone, confirmation),
         OverrideAction::Status => override_status(now, &path, timezone),
         OverrideAction::Clear => override_clear(now, &path, timezone),
     }
@@ -243,16 +274,25 @@ fn load_records(path: &Path) -> Vec<OverrideRecord> {
         .collect()
 }
 
-fn append_record(path: &Path, record: &OverrideRecord) -> anyhow::Result<()> {
+fn append_records(path: &Path, records: &[OverrideRecord]) -> anyhow::Result<()> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
         fs::create_dir_all(parent)?;
     }
-    let line = serde_json::to_string(record)?;
+    let mut contents = String::new();
+    for record in records {
+        let line = serde_json::to_string(record)?;
+        contents.push_str(&line);
+        contents.push('\n');
+    }
     let mut file = OpenOptions::new().create(true).append(true).open(path)?;
-    writeln!(file, "{}", line)?;
+    file.write_all(contents.as_bytes())?;
     Ok(())
+}
+
+fn append_record(path: &Path, record: &OverrideRecord) -> anyhow::Result<()> {
+    append_records(path, std::slice::from_ref(record))
 }
 
 fn override_set(
@@ -262,6 +302,7 @@ fn override_set(
     push: bool,
     path: &Path,
     timezone: &str,
+    confirmation: &dyn Confirmation,
 ) -> i32 {
     let reason = reason.trim();
     if reason.is_empty() {
@@ -290,7 +331,20 @@ fn override_set(
         reason: reason.to_string(),
     };
 
-    if let Err(err) = append_record(path, &record) {
+    let mut records = Vec::new();
+    if active_override_at(now, path).is_some() {
+        if !confirmation.confirm("An override is already active. Replace it? [y/N] ") {
+            eprintln!("Aborted; existing override left active.");
+            return 1;
+        }
+        records.push(OverrideRecord::Clear {
+            cleared_at: now,
+            reason: REPLACE_CLEAR_REASON.to_string(),
+        });
+    }
+    records.push(record);
+
+    if let Err(err) = append_records(path, &records) {
         eprintln!("Error saving override: {}", err);
         return 1;
     }
@@ -351,7 +405,59 @@ mod tests {
     use crate::test_support::set_override;
     use chrono::TimeZone;
     use rtoolbox::env::MockEnv;
+    use std::cell::RefCell;
     use std::os::unix::fs::PermissionsExt;
+
+    struct FakeConfirmation {
+        response: bool,
+        prompts: RefCell<Vec<String>>,
+    }
+
+    impl FakeConfirmation {
+        fn new(response: bool) -> Self {
+            Self {
+                response,
+                prompts: RefCell::new(Vec::new()),
+            }
+        }
+
+        fn prompt_count(&self) -> usize {
+            self.prompts.borrow().len()
+        }
+
+        fn prompts(&self) -> Vec<String> {
+            self.prompts.borrow().clone()
+        }
+    }
+
+    impl Confirmation for FakeConfirmation {
+        fn confirm(&self, prompt: &str) -> bool {
+            self.prompts.borrow_mut().push(prompt.to_string());
+            self.response
+        }
+    }
+
+    fn run_set(
+        now: DateTime<Utc>,
+        duration: &str,
+        reason: &str,
+        push: bool,
+        config: &Config,
+        env: &MockEnv,
+        confirmation: &dyn Confirmation,
+    ) -> i32 {
+        run_override_command_with_confirmation(
+            now,
+            OverrideAction::Set {
+                duration: duration.to_string(),
+                reason: reason.to_string(),
+                push,
+            },
+            config,
+            env,
+            confirmation,
+        )
+    }
 
     fn test_config() -> (Config, std::path::PathBuf) {
         let config = crate::test_support::test_config(ConfigData::default());
@@ -365,6 +471,7 @@ mod tests {
             duration: "1h30m".to_string(),
             reason: "release".to_string(),
             push: true,
+            no_push: false,
         });
 
         match action {
@@ -377,6 +484,21 @@ mod tests {
                 assert_eq!(reason, "release");
                 assert!(push);
             }
+            _ => panic!("expected Set override action"),
+        }
+    }
+
+    #[test]
+    fn maps_override_set_with_no_push_to_override_action() {
+        let action = to_override_action(OverrideCommands::Set {
+            duration: "1h30m".to_string(),
+            reason: "release".to_string(),
+            push: false,
+            no_push: true,
+        });
+
+        match action {
+            OverrideAction::Set { push, .. } => assert!(!push),
             _ => panic!("expected Set override action"),
         }
     }
@@ -409,6 +531,7 @@ mod tests {
                 duration: "1h".to_string(),
                 reason: "cli test".to_string(),
                 push: true,
+                no_push: false,
             },
             &config,
             &env,
@@ -584,7 +707,7 @@ mod tests {
         let clear_record: serde_json::Value = serde_json::from_str(lines[1]).unwrap();
         assert_eq!(clear_record["kind"], "clear");
         assert_eq!(clear_record["cleared_at"], "2024-04-17T10:05:00Z");
-        assert!(clear_record["reason"].is_string());
+        assert_eq!(clear_record["reason"], CLEAR_REASON);
         assert!(is_within_override_at(set_time, &path));
         assert!(!is_within_override_at(clear_time, &path));
     }
@@ -750,6 +873,7 @@ mod tests {
             OverrideAction::Status,
             Err(anyhow::anyhow!("no config path")),
             "UTC",
+            &StdinConfirmation,
         );
         assert_eq!(exit_code, 1);
     }
@@ -818,6 +942,139 @@ mod tests {
             run_override_command(now, OverrideAction::Clear, &config, &env),
             1
         );
+
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    }
+
+    #[test]
+    fn parse_confirmation_answer_accepts_only_y_or_yes() {
+        assert!(parse_confirmation_answer("y\n"));
+        assert!(parse_confirmation_answer("YES \n"));
+        assert!(parse_confirmation_answer(" Yes\t"));
+        assert!(!parse_confirmation_answer("n\n"));
+        assert!(!parse_confirmation_answer("\n"));
+        assert!(!parse_confirmation_answer(""));
+        assert!(!parse_confirmation_answer("ye\n"));
+    }
+
+    #[test]
+    fn set_without_active_override_does_not_prompt() {
+        let (config, path) = test_config();
+        let now = Utc.with_ymd_and_hms(2024, 4, 17, 10, 0, 0).unwrap();
+        let env = MockEnv::new();
+        let confirmation = FakeConfirmation::new(false);
+
+        let exit_code = run_set(now, "1h", "direct", false, &config, &env, &confirmation);
+        assert_eq!(exit_code, 0);
+        assert_eq!(confirmation.prompt_count(), 0);
+        let contents = fs::read_to_string(&path).unwrap();
+        assert_eq!(contents.lines().count(), 1);
+        let record: serde_json::Value =
+            serde_json::from_str(contents.lines().next().unwrap()).unwrap();
+        assert_eq!(record["kind"], "set");
+        assert_eq!(record["reason"], "direct");
+    }
+
+    #[test]
+    fn set_with_active_override_declined_leaves_file_unchanged() {
+        let (config, path) = test_config();
+        let now = Utc.with_ymd_and_hms(2024, 4, 17, 10, 0, 0).unwrap();
+        let later = now + chrono::Duration::minutes(10);
+        let env = MockEnv::new();
+        set_override(&config, now, "1h", true, &env);
+        let original = fs::read(&path).unwrap();
+        let confirmation = FakeConfirmation::new(false);
+
+        let exit_code = run_set(later, "30m", "second", false, &config, &env, &confirmation);
+        assert_eq!(exit_code, 1);
+        assert_eq!(confirmation.prompt_count(), 1);
+        assert_eq!(
+            confirmation.prompts(),
+            vec!["An override is already active. Replace it? [y/N] ".to_string()]
+        );
+        assert_eq!(fs::read(&path).unwrap(), original);
+        let active = active_override_at(later, &path).unwrap();
+        assert_eq!(active.reason, "test");
+    }
+
+    #[test]
+    fn set_with_active_override_accepted_clears_then_sets() {
+        let (config, path) = test_config();
+        let now = Utc.with_ymd_and_hms(2024, 4, 17, 10, 0, 0).unwrap();
+        let later = now + chrono::Duration::minutes(10);
+        let env = MockEnv::new();
+        set_override(&config, now, "1h", true, &env);
+        let confirmation = FakeConfirmation::new(true);
+
+        let exit_code = run_set(later, "30m", "second", false, &config, &env, &confirmation);
+        assert_eq!(exit_code, 0);
+        assert_eq!(confirmation.prompt_count(), 1);
+
+        let contents = fs::read_to_string(&path).unwrap();
+        let lines: Vec<&str> = contents.lines().collect();
+        assert_eq!(lines.len(), 3);
+        let first: serde_json::Value = serde_json::from_str(lines[0]).unwrap();
+        let clear: serde_json::Value = serde_json::from_str(lines[1]).unwrap();
+        let second: serde_json::Value = serde_json::from_str(lines[2]).unwrap();
+        assert_eq!(first["kind"], "set");
+        assert_eq!(first["reason"], "test");
+        assert_eq!(clear["kind"], "clear");
+        assert_eq!(clear["cleared_at"], "2024-04-17T10:10:00Z");
+        assert_eq!(clear["reason"], REPLACE_CLEAR_REASON);
+        assert_eq!(second["kind"], "set");
+        assert_eq!(second["started_at"], "2024-04-17T10:10:00Z");
+        assert_eq!(second["expires_at"], "2024-04-17T10:40:00Z");
+        assert_eq!(second["push_allowed"], false);
+        assert_eq!(second["reason"], "second");
+    }
+
+    #[test]
+    fn set_rejects_invalid_input_before_prompting_when_active() {
+        let (config, path) = test_config();
+        let now = Utc.with_ymd_and_hms(2024, 4, 17, 10, 0, 0).unwrap();
+        let env = MockEnv::new();
+        set_override(&config, now, "1h", true, &env);
+        let original = fs::read(&path).unwrap();
+
+        for (duration, reason) in [("0m", "valid"), ("1h", "   ")] {
+            let confirmation = FakeConfirmation::new(true);
+            let exit_code = run_set(
+                now + chrono::Duration::minutes(5),
+                duration,
+                reason,
+                false,
+                &config,
+                &env,
+                &confirmation,
+            );
+            assert_eq!(exit_code, 1);
+            assert_eq!(confirmation.prompt_count(), 0);
+            assert_eq!(fs::read(&path).unwrap(), original);
+        }
+    }
+
+    #[test]
+    fn replacement_accepted_when_file_read_only_fails_before_set() {
+        let (config, path) = test_config();
+        let now = Utc.with_ymd_and_hms(2024, 4, 17, 10, 0, 0).unwrap();
+        let env = MockEnv::new();
+        set_override(&config, now, "1h", true, &env);
+        let original = fs::read_to_string(&path).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
+        let confirmation = FakeConfirmation::new(true);
+
+        let exit_code = run_set(
+            now + chrono::Duration::minutes(5),
+            "30m",
+            "second",
+            false,
+            &config,
+            &env,
+            &confirmation,
+        );
+        assert_eq!(exit_code, 1);
+        assert_eq!(confirmation.prompt_count(), 1);
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
 
         fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
     }
