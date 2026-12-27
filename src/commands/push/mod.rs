@@ -1,4 +1,4 @@
-use crate::commands::r#override::is_within_push_override_for_config;
+use crate::commands::r#override::active_override;
 use crate::config::Config;
 use crate::git::{
     GitShell, get_first_past_commit_hash_with_shell, get_tracking_remote_and_branch_with_shell,
@@ -20,8 +20,12 @@ pub fn push_with_shell(
         return 1;
     }
 
-    let is_within_timeslot = timeslots.iter().any(|t| t.is_date_within(now))
-        || is_within_push_override_for_config(now, config, env);
+    let has_push_override = config
+        .get_overrides_file(env)
+        .ok()
+        .and_then(|path| active_override(now, &path))
+        .is_some_and(|active| active.push_allowed);
+    let is_within_timeslot = timeslots.iter().any(|t| t.is_date_within(now)) || has_push_override;
 
     if !config.get_allow_push_outside_timeslot() && !is_within_timeslot {
         eprintln!("Cannot push outside timeslot. This could cause CI to trigger.");

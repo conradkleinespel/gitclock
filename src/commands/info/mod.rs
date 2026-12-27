@@ -9,7 +9,7 @@ pub fn run_info_command(config: &Config) -> i32 {
         config.get_allow_push_outside_timeslot()
     );
     if config.data.timeslots.is_empty() {
-        println!("Timeslots: None, add a timeslot with `gitclock timeslot --add`");
+        println!("Timeslots: None, add a timeslot with `gitclock timeslot add`");
     } else {
         println!("Timeslots:");
         for timeslot in &config.data.timeslots {
@@ -41,6 +41,12 @@ mod tests {
             timezone: Some("UTC".to_string()),
             ..ConfigData::default()
         });
+        assert_eq!(run_info_command(&config), 0);
+    }
+
+    #[test]
+    fn run_info_command_returns_0_when_timeslots_are_empty() {
+        let config = test_config(ConfigData::default());
         assert_eq!(run_info_command(&config), 0);
     }
 }

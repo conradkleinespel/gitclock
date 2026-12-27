@@ -35,7 +35,7 @@ There is also first-class NixOS support through `default.nix`:
 ```shell
 # Set your public schedule
 # For example, 9am to 5pm on week days
-gitclock timeslot --add --days "1-5" --start "0900" --end "1700"
+gitclock timeslot add --days "1-5" --start "0900" --end "1700"
 
 # Set your public timezone to avoid leaking it during travel
 # Available formats: https://en.wikipedia.org/wiki/List_of_tz_database_time_zones

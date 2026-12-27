@@ -1,4 +1,4 @@
-use crate::commands::r#override::is_within_override_for_config;
+use crate::commands::r#override::active_override;
 use crate::config::Config;
 use crate::git::{GitShell, get_last_commit_date_with_shell, git_commit_with_shell};
 use crate::timeslot::Timeslot;
@@ -35,7 +35,11 @@ pub fn commit_with_shell(
         now
     };
 
-    let next_commit_date = if is_within_override_for_config(now, config, env) {
+    let has_override = config
+        .get_overrides_file(env)
+        .ok()
+        .is_some_and(|path| active_override(now, &path).is_some());
+    let next_commit_date = if has_override {
         min_date_for_next_commit
     } else {
         get_next_commit_date(now, min_date_for_next_commit, &timeslots)

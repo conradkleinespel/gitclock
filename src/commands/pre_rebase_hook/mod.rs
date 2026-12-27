@@ -1,4 +1,4 @@
-use crate::commands::r#override::is_within_override_for_config;
+use crate::commands::r#override::active_override;
 use crate::config::Config;
 use chrono::{DateTime, Utc};
 use rtoolbox::env::Env;
@@ -12,8 +12,11 @@ pub fn run_pre_rebase_hook_command(now: DateTime<Utc>, config: &Config, env: &dy
         return 1;
     }
 
-    let is_within_timeslot = timeslots.iter().any(|t| t.is_date_within(now))
-        || is_within_override_for_config(now, config, env);
+    let has_override = config
+        .get_overrides_file(env)
+        .ok()
+        .is_some_and(|path| active_override(now, &path).is_some());
+    let is_within_timeslot = timeslots.iter().any(|t| t.is_date_within(now)) || has_override;
     let gitclock_env = env.var("GITCLOCK").unwrap_or_default();
 
     if gitclock_env != "1" && !is_within_timeslot {

@@ -44,7 +44,7 @@ fn amend_commit(
     new_commit_date
 }
 
-pub fn rewrite_history_with_shell(
+pub fn run_rewrite_history_command(
     now: DateTime<Utc>,
     shell: &dyn GitShell,
     from_commit: Option<&str>,
@@ -164,7 +164,7 @@ mod tests {
         let shell = MockGitShell::new();
         let now = Utc::now();
         assert_eq!(
-            rewrite_history_with_shell(now, &shell, None, &config, &MockEnv::new()),
+            run_rewrite_history_command(now, &shell, None, &config, &MockEnv::new()),
             1
         );
     }
@@ -280,7 +280,7 @@ mod tests {
         });
 
         assert_eq!(
-            rewrite_history_with_shell(now, &shell, None, &config, &MockEnv::new()),
+            run_rewrite_history_command(now, &shell, None, &config, &MockEnv::new()),
             0
         );
     }
@@ -399,7 +399,7 @@ mod tests {
         });
 
         assert_eq!(
-            rewrite_history_with_shell(
+            run_rewrite_history_command(
                 now,
                 &shell,
                 Some(&"b".repeat(40)),
@@ -488,7 +488,13 @@ mod tests {
 
         // Call using short prefix (7 chars)
         assert_eq!(
-            rewrite_history_with_shell(now, &shell, Some(&"b".repeat(7)), &config, &MockEnv::new()),
+            run_rewrite_history_command(
+                now,
+                &shell,
+                Some(&"b".repeat(7)),
+                &config,
+                &MockEnv::new()
+            ),
             0
         );
     }
@@ -571,7 +577,7 @@ mod tests {
 
         // Target HEAD commit (b)
         assert_eq!(
-            rewrite_history_with_shell(
+            run_rewrite_history_command(
                 now,
                 &shell,
                 Some(&"b".repeat(40)),
@@ -624,7 +630,7 @@ mod tests {
 
         // Unknown commit should return 1 and not execute reset or cherry-pick
         assert_eq!(
-            rewrite_history_with_shell(now, &shell, Some("deadbeef"), &config, &MockEnv::new()),
+            run_rewrite_history_command(now, &shell, Some("deadbeef"), &config, &MockEnv::new()),
             1
         );
     }
@@ -728,7 +734,7 @@ mod tests {
         });
 
         assert_eq!(
-            rewrite_history_with_shell(
+            run_rewrite_history_command(
                 now,
                 &shell,
                 Some(&"b".repeat(40)),

@@ -11,7 +11,7 @@ use rtoolbox::env::Env;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use tracing::debug;
 
 const CLEAR_REASON: &str = "cleared via gitclock override clear";
@@ -48,23 +48,6 @@ pub enum OverrideCommands {
     Clear,
 }
 
-fn to_override_action(action: OverrideCommands) -> OverrideAction {
-    match action {
-        OverrideCommands::Set {
-            duration,
-            reason,
-            push,
-            no_push,
-        } => OverrideAction::Set {
-            duration,
-            reason,
-            push: push && !no_push,
-        },
-        OverrideCommands::Status => OverrideAction::Status,
-        OverrideCommands::Clear => OverrideAction::Clear,
-    }
-}
-
 pub enum OverrideAction {
     Set {
         duration: String,
@@ -98,48 +81,14 @@ pub struct ActiveOverride {
     pub reason: String,
 }
 
-pub fn run_cli_override(
+pub fn run_override_command(
     now: DateTime<Utc>,
     command: OverrideCommands,
     config: &Config,
     env: &dyn Env,
-) -> i32 {
-    run_override_command(now, to_override_action(command), config, env)
-}
-
-pub fn run_override_command(
-    now: DateTime<Utc>,
-    action: OverrideAction,
-    config: &Config,
-    env: &dyn Env,
-) -> i32 {
-    run_override_command_with_confirmation(now, action, config, env, &StdinConfirmation)
-}
-
-pub fn run_override_command_with_confirmation(
-    now: DateTime<Utc>,
-    action: OverrideAction,
-    config: &Config,
-    env: &dyn Env,
     confirmation: &dyn Confirmation,
 ) -> i32 {
-    run_override_action(
-        now,
-        action,
-        config.get_overrides_file(env),
-        &config.get_timezone(),
-        confirmation,
-    )
-}
-
-fn run_override_action(
-    now: DateTime<Utc>,
-    action: OverrideAction,
-    path: anyhow::Result<PathBuf>,
-    timezone: &str,
-    confirmation: &dyn Confirmation,
-) -> i32 {
-    let path = match path {
+    let overrides_file_path = match config.get_overrides_file(env) {
         Ok(path) => path,
         Err(err) => {
             eprintln!("Error getting overrides file path: {}", err);
@@ -147,18 +96,46 @@ fn run_override_action(
         }
     };
 
+    let timezone = &config.get_timezone();
+    let action = to_override_action(command);
+
     match action {
         OverrideAction::Set {
             duration,
             reason,
             push,
-        } => override_set(now, &duration, &reason, push, &path, timezone, confirmation),
-        OverrideAction::Status => override_status(now, &path, timezone),
-        OverrideAction::Clear => override_clear(now, &path, timezone),
+        } => override_set(
+            now,
+            &duration,
+            &reason,
+            push,
+            &overrides_file_path,
+            timezone,
+            confirmation,
+        ),
+        OverrideAction::Status => override_status(now, &overrides_file_path, timezone),
+        OverrideAction::Clear => override_clear(now, &overrides_file_path, timezone),
     }
 }
 
-pub fn parse_duration(input: &str) -> anyhow::Result<chrono::Duration> {
+fn to_override_action(action: OverrideCommands) -> OverrideAction {
+    match action {
+        OverrideCommands::Set {
+            duration,
+            reason,
+            push,
+            no_push,
+        } => OverrideAction::Set {
+            duration,
+            reason,
+            push: push && !no_push,
+        },
+        OverrideCommands::Status => OverrideAction::Status,
+        OverrideCommands::Clear => OverrideAction::Clear,
+    }
+}
+
+fn parse_duration(input: &str) -> anyhow::Result<chrono::Duration> {
     if input.is_empty() {
         anyhow::bail!("Duration must not be empty");
     }
@@ -172,44 +149,6 @@ pub fn parse_duration(input: &str) -> anyhow::Result<chrono::Duration> {
     chrono::Duration::from_std(std_duration).map_err(|_| anyhow::anyhow!("Duration is too large"))
 }
 
-pub fn is_within_override(now: DateTime<Utc>, records: &[OverrideRecord]) -> bool {
-    active_override(now, records).is_some()
-}
-
-pub fn is_within_push_override(now: DateTime<Utc>, records: &[OverrideRecord]) -> bool {
-    active_override(now, records).is_some_and(|active| active.push_allowed)
-}
-
-pub fn is_within_override_at(now: DateTime<Utc>, path: &Path) -> bool {
-    is_within_override(now, &load_records(path))
-}
-
-pub fn is_within_push_override_at(now: DateTime<Utc>, path: &Path) -> bool {
-    is_within_push_override(now, &load_records(path))
-}
-
-pub fn active_override_at(now: DateTime<Utc>, path: &Path) -> Option<ActiveOverride> {
-    active_override(now, &load_records(path))
-}
-
-pub fn is_within_override_for_config(now: DateTime<Utc>, config: &Config, env: &dyn Env) -> bool {
-    config
-        .get_overrides_file(env)
-        .ok()
-        .is_some_and(|path| is_within_override_at(now, &path))
-}
-
-pub fn is_within_push_override_for_config(
-    now: DateTime<Utc>,
-    config: &Config,
-    env: &dyn Env,
-) -> bool {
-    config
-        .get_overrides_file(env)
-        .ok()
-        .is_some_and(|path| is_within_push_override_at(now, &path))
-}
-
 pub fn format_display_date(date: DateTime<Utc>, timezone: &str) -> String {
     match timezone.parse::<Tz>() {
         Ok(tz) => date.with_timezone(&tz).to_rfc3339(),
@@ -217,7 +156,14 @@ pub fn format_display_date(date: DateTime<Utc>, timezone: &str) -> String {
     }
 }
 
-fn active_override(now: DateTime<Utc>, records: &[OverrideRecord]) -> Option<ActiveOverride> {
+pub(crate) fn active_override(now: DateTime<Utc>, path: &Path) -> Option<ActiveOverride> {
+    active_override_in_records(now, &load_records(path))
+}
+
+fn active_override_in_records(
+    now: DateTime<Utc>,
+    records: &[OverrideRecord],
+) -> Option<ActiveOverride> {
     let mut active: Option<ActiveOverride> = None;
     for record in records {
         match record {
@@ -332,7 +278,7 @@ fn override_set(
     };
 
     let mut records = Vec::new();
-    if active_override_at(now, path).is_some() {
+    if active_override(now, path).is_some() {
         if !confirmation.confirm("An override is already active. Replace it? [y/N] ") {
             eprintln!("Aborted; existing override left active.");
             return 1;
@@ -364,7 +310,7 @@ fn override_status(now: DateTime<Utc>, path: &Path, timezone: &str) -> i32 {
 }
 
 fn status_output(now: DateTime<Utc>, path: &Path, timezone: &str) -> String {
-    match active_override_at(now, path) {
+    match active_override(now, path) {
         Some(active) => format!(
             "Override is active.\nReason: {}\nStarted at: {}\nExpires at: {}\nPush allowed: {}\n",
             active.reason,
@@ -377,7 +323,7 @@ fn status_output(now: DateTime<Utc>, path: &Path, timezone: &str) -> String {
 }
 
 fn override_clear(now: DateTime<Utc>, path: &Path, timezone: &str) -> i32 {
-    if active_override_at(now, path).is_none() {
+    if active_override(now, path).is_none() {
         eprintln!("Warning: no active override to clear.");
         return 0;
     }
@@ -446,12 +392,13 @@ mod tests {
         env: &MockEnv,
         confirmation: &dyn Confirmation,
     ) -> i32 {
-        run_override_command_with_confirmation(
+        run_override_command(
             now,
-            OverrideAction::Set {
+            OverrideCommands::Set {
                 duration: duration.to_string(),
                 reason: reason.to_string(),
                 push,
+                no_push: !push,
             },
             config,
             env,
@@ -459,10 +406,45 @@ mod tests {
         )
     }
 
+    fn run_status(now: DateTime<Utc>, config: &Config, env: &MockEnv) -> i32 {
+        run_override_command(
+            now,
+            OverrideCommands::Status,
+            config,
+            env,
+            &FakeConfirmation::new(false),
+        )
+    }
+
+    fn run_clear(now: DateTime<Utc>, config: &Config, env: &MockEnv) -> i32 {
+        run_override_command(
+            now,
+            OverrideCommands::Clear,
+            config,
+            env,
+            &FakeConfirmation::new(false),
+        )
+    }
+
     fn test_config() -> (Config, std::path::PathBuf) {
         let config = crate::test_support::test_config(ConfigData::default());
         let path = config.get_overrides_file(&MockEnv::new()).unwrap();
         (config, path)
+    }
+
+    fn record_kinds(path: &Path) -> Vec<String> {
+        fs::read_to_string(path)
+            .expect("read overrides file")
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| {
+                let record: serde_json::Value = serde_json::from_str(line).expect("parse record");
+                record["kind"]
+                    .as_str()
+                    .expect("record has kind string")
+                    .to_string()
+            })
+            .collect()
     }
 
     #[test]
@@ -520,12 +502,12 @@ mod tests {
     }
 
     #[test]
-    fn run_cli_override_handles_set_status_clear() {
+    fn run_override_command_handles_set_status_clear() {
         let (config, path) = test_config();
         let now = Utc.with_ymd_and_hms(2024, 4, 17, 10, 0, 0).unwrap();
         let env = MockEnv::new();
 
-        let set_code = run_cli_override(
+        let set_code = run_override_command(
             now,
             OverrideCommands::Set {
                 duration: "1h".to_string(),
@@ -535,16 +517,50 @@ mod tests {
             },
             &config,
             &env,
+            &FakeConfirmation::new(false),
         );
         assert_eq!(set_code, 0);
-        assert!(is_within_override_at(now, &path));
+        assert!(active_override(now, &path).is_some());
+        assert_eq!(record_kinds(&path), vec!["set"]);
 
-        let status_code = run_cli_override(now, OverrideCommands::Status, &config, &env);
+        let status_code = run_status(now, &config, &env);
         assert_eq!(status_code, 0);
 
-        let clear_code = run_cli_override(now, OverrideCommands::Clear, &config, &env);
+        let clear_code = run_clear(now, &config, &env);
         assert_eq!(clear_code, 0);
-        assert!(!is_within_override_at(now, &path));
+        assert!(active_override(now, &path).is_none());
+        assert_eq!(record_kinds(&path), vec!["set", "clear"]);
+
+        let second_clear_code = run_clear(now, &config, &env);
+        assert_eq!(second_clear_code, 0);
+        assert_eq!(record_kinds(&path), vec!["set", "clear"]);
+    }
+
+    #[test]
+    fn run_override_command_set_no_push_writes_single_set() {
+        let (config, path) = test_config();
+        let now = Utc.with_ymd_and_hms(2024, 4, 17, 10, 0, 0).unwrap();
+        let env = MockEnv::new();
+
+        let exit_code = run_override_command(
+            now,
+            OverrideCommands::Set {
+                duration: "1h".to_string(),
+                reason: "quiet".to_string(),
+                push: false,
+                no_push: true,
+            },
+            &config,
+            &env,
+            &FakeConfirmation::new(false),
+        );
+        assert_eq!(exit_code, 0);
+        assert_eq!(record_kinds(&path), vec!["set"]);
+        let contents = fs::read_to_string(&path).unwrap();
+        let record: serde_json::Value =
+            serde_json::from_str(contents.lines().next().unwrap()).unwrap();
+        assert_eq!(record["push_allowed"], false);
+        assert_eq!(record["reason"], "quiet");
     }
 
     #[test]
@@ -614,13 +630,15 @@ mod tests {
 
         let exit_code = run_override_command(
             now,
-            OverrideAction::Set {
+            OverrideCommands::Set {
                 duration: "1h30m".to_string(),
                 reason: "release deadline".to_string(),
                 push: true,
+                no_push: false,
             },
             &config,
             &MockEnv::new(),
+            &FakeConfirmation::new(false),
         );
         assert_eq!(exit_code, 0);
 
@@ -645,13 +663,15 @@ mod tests {
         for reason in ["", "   ", "\t\n"] {
             let exit_code = run_override_command(
                 now,
-                OverrideAction::Set {
+                OverrideCommands::Set {
                     duration: "15m".to_string(),
                     reason: reason.to_string(),
                     push: false,
+                    no_push: false,
                 },
                 &config,
                 &MockEnv::new(),
+                &FakeConfirmation::new(false),
             );
             assert_eq!(exit_code, 1);
             assert!(!path.exists());
@@ -663,18 +683,22 @@ mod tests {
         let (config, path) = test_config();
         let now = Utc.with_ymd_and_hms(2024, 4, 17, 10, 0, 0).unwrap();
 
-        let exit_code = run_override_command(
-            now,
-            OverrideAction::Set {
-                duration: "0m".to_string(),
-                reason: "test".to_string(),
-                push: false,
-            },
-            &config,
-            &MockEnv::new(),
-        );
-        assert_eq!(exit_code, 1);
-        assert!(!path.exists());
+        for duration in ["0m", "5x"] {
+            let exit_code = run_override_command(
+                now,
+                OverrideCommands::Set {
+                    duration: duration.to_string(),
+                    reason: "test".to_string(),
+                    push: false,
+                    no_push: false,
+                },
+                &config,
+                &MockEnv::new(),
+                &FakeConfirmation::new(false),
+            );
+            assert_eq!(exit_code, 1, "expected duration to be rejected: {duration}");
+            assert!(!path.exists());
+        }
     }
 
     #[test]
@@ -682,7 +706,7 @@ mod tests {
         let (config, path) = test_config();
         let now = Utc.with_ymd_and_hms(2024, 4, 17, 10, 0, 0).unwrap();
 
-        let exit_code = run_override_command(now, OverrideAction::Clear, &config, &MockEnv::new());
+        let exit_code = run_clear(now, &config, &MockEnv::new());
         assert_eq!(exit_code, 0);
         assert!(!path.exists());
     }
@@ -696,10 +720,7 @@ mod tests {
         set_override(&config, set_time, "1h", false, &env);
 
         let original_line = fs::read_to_string(&path).unwrap();
-        assert_eq!(
-            run_override_command(clear_time, OverrideAction::Clear, &config, &env),
-            0
-        );
+        assert_eq!(run_clear(clear_time, &config, &env), 0);
         let contents = fs::read_to_string(&path).unwrap();
         let lines: Vec<&str> = contents.lines().collect();
         assert_eq!(lines.len(), 2);
@@ -708,8 +729,8 @@ mod tests {
         assert_eq!(clear_record["kind"], "clear");
         assert_eq!(clear_record["cleared_at"], "2024-04-17T10:05:00Z");
         assert_eq!(clear_record["reason"], CLEAR_REASON);
-        assert!(is_within_override_at(set_time, &path));
-        assert!(!is_within_override_at(clear_time, &path));
+        assert!(active_override(set_time, &path).is_some());
+        assert!(active_override(clear_time, &path).is_none());
     }
 
     #[test]
@@ -719,16 +740,10 @@ mod tests {
         let expires = Utc.with_ymd_and_hms(2024, 4, 17, 11, 0, 0).unwrap();
         set_override(&config, now, "1h", false, &MockEnv::new());
 
-        assert!(is_within_override_at(now, &path));
-        assert!(is_within_override_at(
-            expires - chrono::Duration::seconds(1),
-            &path
-        ));
-        assert!(!is_within_override_at(expires, &path));
-        assert!(!is_within_override_at(
-            expires + chrono::Duration::seconds(1),
-            &path
-        ));
+        assert!(active_override(now, &path).is_some());
+        assert!(active_override(expires - chrono::Duration::seconds(1), &path).is_some());
+        assert!(active_override(expires, &path).is_none());
+        assert!(active_override(expires + chrono::Duration::seconds(1), &path).is_none());
     }
 
     #[test]
@@ -736,12 +751,8 @@ mod tests {
         let (config, path) = test_config();
         let now = Utc.with_ymd_and_hms(2024, 4, 17, 10, 0, 0).unwrap();
 
-        assert!(!is_within_override_at(now, &path));
-        assert!(!is_within_push_override_at(now, &path));
-        assert_eq!(
-            run_override_command(now, OverrideAction::Status, &config, &MockEnv::new()),
-            0
-        );
+        assert!(active_override(now, &path).is_none());
+        assert_eq!(run_status(now, &config, &MockEnv::new()), 0);
     }
 
     #[test]
@@ -759,8 +770,8 @@ mod tests {
         )
         .unwrap();
 
-        assert!(is_within_override_at(now, &path));
-        assert!(is_within_push_override_at(now, &path));
+        let active = active_override(now, &path).unwrap();
+        assert!(active.push_allowed);
     }
 
     #[test]
@@ -772,7 +783,7 @@ mod tests {
         set_override(&config, first, "15m", false, &env);
         set_override(&config, second, "2h", true, &env);
 
-        let active = active_override_at(second, &path).unwrap();
+        let active = active_override(second, &path).unwrap();
         assert!(active.push_allowed);
         assert_eq!(active.expires_at, second + chrono::Duration::hours(2));
     }
@@ -787,14 +798,14 @@ mod tests {
             reason: "boundary".to_string(),
         };
 
-        let active = active_override(now, std::slice::from_ref(&set_now)).unwrap();
+        let active = active_override_in_records(now, std::slice::from_ref(&set_now)).unwrap();
         assert_eq!(active.reason, "boundary");
 
         let clear_now = OverrideRecord::Clear {
             cleared_at: now,
             reason: "clear at boundary".to_string(),
         };
-        assert!(active_override(now, &[set_now, clear_now]).is_none());
+        assert!(active_override_in_records(now, &[set_now, clear_now]).is_none());
     }
 
     #[test]
@@ -820,7 +831,7 @@ mod tests {
             },
         ];
 
-        let active = active_override(now, &records).unwrap();
+        let active = active_override_in_records(now, &records).unwrap();
         assert_eq!(active.reason, "current");
         assert!(!active.push_allowed);
     }
@@ -832,15 +843,12 @@ mod tests {
 
         let env = MockEnv::new();
         set_override(&config, now, "1h", false, &env);
-        assert!(is_within_override_at(now, &path));
-        assert!(!is_within_push_override_at(now, &path));
+        assert!(active_override(now, &path).is_some());
+        assert!(!active_override(now, &path).unwrap().push_allowed);
         let (config, path) = test_config();
         set_override(&config, now, "1h", true, &env);
-        assert!(is_within_push_override_at(now, &path));
-        assert!(!is_within_push_override_at(
-            now + chrono::Duration::hours(1),
-            &path
-        ));
+        assert!(active_override(now, &path).unwrap().push_allowed);
+        assert!(active_override(now + chrono::Duration::hours(1), &path).is_none());
     }
 
     #[test]
@@ -866,26 +874,13 @@ mod tests {
     }
 
     #[test]
-    fn override_command_reports_config_path_error() {
-        let now = Utc.with_ymd_and_hms(2024, 4, 17, 10, 0, 0).unwrap();
-        let exit_code = run_override_action(
-            now,
-            OverrideAction::Status,
-            Err(anyhow::anyhow!("no config path")),
-            "UTC",
-            &StdinConfirmation,
-        );
-        assert_eq!(exit_code, 1);
-    }
-
-    #[test]
     fn load_records_ignores_non_not_found_read_errors() {
         let (_config, path) = test_config();
         let now = Utc.with_ymd_and_hms(2024, 4, 17, 10, 0, 0).unwrap();
         fs::create_dir_all(&path).unwrap();
 
         assert!(load_records(&path).is_empty());
-        assert!(!is_within_override_at(now, &path));
+        assert!(active_override(now, &path).is_none());
 
         let _ = fs::remove_dir(&path);
     }
@@ -897,13 +892,15 @@ mod tests {
 
         let exit_code = run_override_command(
             now,
-            OverrideAction::Set {
+            OverrideCommands::Set {
                 duration: "999999999d".to_string(),
                 reason: "test".to_string(),
                 push: false,
+                no_push: false,
             },
             &config,
             &MockEnv::new(),
+            &FakeConfirmation::new(false),
         );
         assert_eq!(exit_code, 1);
         assert!(!path.exists());
@@ -917,13 +914,15 @@ mod tests {
 
         let exit_code = run_override_command(
             now,
-            OverrideAction::Set {
+            OverrideCommands::Set {
                 duration: "1h".to_string(),
                 reason: "test".to_string(),
                 push: false,
+                no_push: false,
             },
             &config,
             &MockEnv::new(),
+            &FakeConfirmation::new(false),
         );
         assert_eq!(exit_code, 1);
 
@@ -938,10 +937,7 @@ mod tests {
         set_override(&config, now, "1h", false, &env);
         fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
 
-        assert_eq!(
-            run_override_command(now, OverrideAction::Clear, &config, &env),
-            1
-        );
+        assert_eq!(run_clear(now, &config, &env), 1);
 
         fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
     }
@@ -993,7 +989,7 @@ mod tests {
             vec!["An override is already active. Replace it? [y/N] ".to_string()]
         );
         assert_eq!(fs::read(&path).unwrap(), original);
-        let active = active_override_at(later, &path).unwrap();
+        let active = active_override(later, &path).unwrap();
         assert_eq!(active.reason, "test");
     }
 

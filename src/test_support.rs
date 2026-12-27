@@ -1,6 +1,4 @@
-use crate::commands::r#override::{
-    Confirmation, OverrideAction, run_override_command_with_confirmation,
-};
+use crate::commands::r#override::{Confirmation, OverrideCommands, run_override_command};
 use crate::config::{Config, ConfigData, ConfigFile};
 use chrono::{DateTime, Utc};
 use rtoolbox::env::MockEnv;
@@ -37,12 +35,13 @@ pub(crate) fn set_override(
     push: bool,
     env: &MockEnv,
 ) {
-    let exit_code = run_override_command_with_confirmation(
+    let exit_code = run_override_command(
         now,
-        OverrideAction::Set {
+        OverrideCommands::Set {
             duration: duration.to_string(),
             reason: "test".to_string(),
             push,
+            no_push: !push,
         },
         config,
         env,

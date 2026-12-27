@@ -1,10 +1,10 @@
-use crate::commands::r#override::is_within_push_override_for_config;
+use crate::commands::r#override::active_override;
 use crate::config::Config;
 use crate::git::{GitShell, get_push_object_date_with_shell};
 use chrono::{DateTime, Utc};
 use rtoolbox::env::Env;
 
-pub fn pre_push_hook_with_shell(
+pub fn run_pre_push_hook_command(
     now: DateTime<Utc>,
     shell: &dyn GitShell,
     config: &Config,
@@ -19,8 +19,12 @@ pub fn pre_push_hook_with_shell(
         return 1;
     }
 
-    let is_within_timeslot = timeslots.iter().any(|t| t.is_date_within(now))
-        || is_within_push_override_for_config(now, config, env);
+    let has_push_override = config
+        .get_overrides_file(env)
+        .ok()
+        .and_then(|path| active_override(now, &path))
+        .is_some_and(|active| active.push_allowed);
+    let is_within_timeslot = timeslots.iter().any(|t| t.is_date_within(now)) || has_push_override;
     let gitclock_env = env.var("GITCLOCK").unwrap_or_default();
 
     if gitclock_env != "1" && !config.get_allow_push_outside_timeslot() && !is_within_timeslot {
@@ -84,7 +88,7 @@ mod tests {
         let config = test_config(ConfigData::default());
         let shell = MockGitShell::new();
         assert_eq!(
-            pre_push_hook_with_shell(Utc::now(), &shell, &config, "", &MockEnv::new()),
+            run_pre_push_hook_command(Utc::now(), &shell, &config, "", &MockEnv::new()),
             1
         );
     }
@@ -95,7 +99,7 @@ mod tests {
         let shell = MockGitShell::new();
         let now = Utc::now();
         assert_eq!(
-            pre_push_hook_with_shell(now, &shell, &config, "", &MockEnv::new()),
+            run_pre_push_hook_command(now, &shell, &config, "", &MockEnv::new()),
             1
         );
     }
@@ -119,7 +123,7 @@ mod tests {
 
         let shell = MockGitShell::new();
         assert_eq!(
-            pre_push_hook_with_shell(now, &shell, &config, "", &MockEnv::new()),
+            run_pre_push_hook_command(now, &shell, &config, "", &MockEnv::new()),
             1
         );
     }
@@ -155,7 +159,7 @@ mod tests {
         });
 
         assert_eq!(
-            pre_push_hook_with_shell(now, &shell, &config, &stdin, &MockEnv::new()),
+            run_pre_push_hook_command(now, &shell, &config, &stdin, &MockEnv::new()),
             0
         );
     }
@@ -176,7 +180,7 @@ mod tests {
 
         let shell = MockGitShell::new();
         assert_eq!(
-            pre_push_hook_with_shell(now, &shell, &config, "", &MockEnv::new()),
+            run_pre_push_hook_command(now, &shell, &config, "", &MockEnv::new()),
             0
         );
     }
@@ -212,7 +216,7 @@ mod tests {
         });
 
         assert_eq!(
-            pre_push_hook_with_shell(now, &shell, &config, &stdin, &MockEnv::new()),
+            run_pre_push_hook_command(now, &shell, &config, &stdin, &MockEnv::new()),
             0
         );
     }
@@ -248,7 +252,7 @@ mod tests {
         });
 
         assert_eq!(
-            pre_push_hook_with_shell(now, &shell, &config, &stdin, &MockEnv::new()),
+            run_pre_push_hook_command(now, &shell, &config, &stdin, &MockEnv::new()),
             1
         );
     }
@@ -284,7 +288,7 @@ mod tests {
         });
 
         assert_eq!(
-            pre_push_hook_with_shell(now, &shell, &config, &stdin, &MockEnv::new()),
+            run_pre_push_hook_command(now, &shell, &config, &stdin, &MockEnv::new()),
             1
         );
     }
@@ -297,7 +301,7 @@ mod tests {
         set_override(&config, now, "1h", false, &env);
 
         let shell = MockGitShell::new();
-        assert_eq!(pre_push_hook_with_shell(now, &shell, &config, "", &env), 1);
+        assert_eq!(run_pre_push_hook_command(now, &shell, &config, "", &env), 1);
     }
 
     #[test]
@@ -308,7 +312,7 @@ mod tests {
         set_override(&config, now, "1h", true, &env);
 
         let shell = MockGitShell::new();
-        assert_eq!(pre_push_hook_with_shell(now, &shell, &config, "", &env), 0);
+        assert_eq!(run_pre_push_hook_command(now, &shell, &config, "", &env), 0);
     }
 
     #[test]
@@ -319,7 +323,7 @@ mod tests {
         set_override(&config, now - chrono::Duration::hours(2), "1h", true, &env);
 
         let shell = MockGitShell::new();
-        assert_eq!(pre_push_hook_with_shell(now, &shell, &config, "", &env), 1);
+        assert_eq!(run_pre_push_hook_command(now, &shell, &config, "", &env), 1);
     }
 
     #[test]
@@ -329,7 +333,7 @@ mod tests {
         let env = MockEnv::new().with_var("GITCLOCK", "1");
 
         let shell = MockGitShell::new();
-        assert_eq!(pre_push_hook_with_shell(now, &shell, &config, "", &env), 0);
+        assert_eq!(run_pre_push_hook_command(now, &shell, &config, "", &env), 0);
     }
 
     #[test]
@@ -356,7 +360,7 @@ mod tests {
         });
 
         assert_eq!(
-            pre_push_hook_with_shell(now, &shell, &config, &stdin, &env),
+            run_pre_push_hook_command(now, &shell, &config, &stdin, &env),
             1
         );
     }

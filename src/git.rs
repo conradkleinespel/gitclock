@@ -150,7 +150,9 @@ pub fn get_first_past_commit_hash_with_shell(
         Some(entry) => Ok(PastCommit {
             commit_hash: entry.sha,
         }),
-        None => Err(anyhow::anyhow!("No commits found with both author and commit date in the past")),
+        None => Err(anyhow::anyhow!(
+            "No commits found with both author and commit date in the past"
+        )),
     }
 }
 
@@ -462,7 +464,9 @@ mod tests {
     #[test]
     fn test_get_first_past_commit_hash_filters_both_dates() {
         let mut mock = MockGitShell::new();
-        let now = DateTime::parse_from_rfc3339("2023-07-02T12:00:00Z").unwrap().with_timezone(&Utc);
+        let now = DateTime::parse_from_rfc3339("2023-07-02T12:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
         let hash_a = "a".repeat(40);
         let hash_b = "b".repeat(40);
         let hash_c = "c".repeat(40);
