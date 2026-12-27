@@ -12,6 +12,7 @@ name: Rust
 
 jobs:
   build:
+    name: Build gitclock
     runs-on: ubuntu-latest
 
     steps:
@@ -36,7 +37,7 @@ jobs:
         run: cargo test --verbose
 
   deny-licenses:
-    name: License Check
+    name: License Check gitclock
     runs-on: ubuntu-latest
 
     steps:
