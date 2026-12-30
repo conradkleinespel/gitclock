@@ -1,6 +1,7 @@
 # GitClock
 
-Want all your commits to have dates within specific ranges? Want to avoid leaking your current timezone through your commit log?
+Want all your commits to have dates within specific ranges? Want to avoid
+leaking your current timezone through your commit log?
 
 That's what GitClock does for you.
 
@@ -47,7 +48,7 @@ gitclock commit -m "My commit message"
 
 # Rebase with commit dates within timeslots
 # Any options from "git rebase" will work
-gitclock rebase -i <commit-sha> 
+gitclock rebase -i <commit-sha>
 
 # Push commits whose date is in the past
 # Any options from "git push" will work
@@ -76,7 +77,9 @@ chmod +x .git/pre-rebase
 
 ## Development
 
-Unit and integration tests run under timezone `Africa/Nairobi`, because that is a timezone without summer/winter time, which helps keep tests deterministic throughout the year.
+Unit and integration tests run under timezone `Africa/Nairobi`, because that is
+a timezone without summer/winter time, which helps keep tests deterministic
+throughout the year.
 
 ## License
 
